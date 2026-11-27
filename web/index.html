@@ -36,7 +36,7 @@
       </form>
       <div class="policy">
         <strong>保留規則</strong>
-        <p>每組優先保留最早修改的檔案。修改時間相同時，優先保留路徑層級較少的一份。</p>
+        <p>預設保留最早修改的檔案。修改時間相同時優先保留路徑較淺的一份。掃描後可調整。</p>
       </div>
     </aside>
     <main aria-labelledby="results-title">
@@ -50,20 +50,20 @@
       <dl id="metrics" class="metrics" hidden>
         <div><dt>已掃描檔案</dt><dd id="scanned">0</dd></div>
         <div><dt>重複群組</dt><dd id="group-count">0</dd></div>
-        <div><dt>副本總大小</dt><dd id="copy-size">0 B</dd></div>
+        <div><dt id="size-label">待移動大小</dt><dd id="copy-size">0 B</dd></div>
       </dl>
-      <section id="status" class="state" aria-live="polite">
+      <section id="status" class="state">
         <div class="empty-mark" aria-hidden="true"><i></i><i></i></div>
-        <h3 id="status-title">等待掃描</h3>
+        <h3 id="status-title" aria-live="polite">等待掃描</h3>
         <p id="status-body">選擇要檢查的資料夾後，按下「開始掃描」。</p>
-        <progress id="progress" aria-label="處理進度" hidden></progress>
+        <progress id="progress" aria-labelledby="status-title" aria-describedby="status-body" hidden></progress>
       </section>
       <p id="error" class="error" role="alert" hidden></p>
       <details id="issues" class="issues" hidden>
         <summary id="issues-title"></summary>
         <ul id="issue-list"></ul>
       </details>
-      <div id="groups" class="groups"></div>
+      <fieldset id="groups" class="groups" aria-label="重複群組"></fieldset>
       <button type="button" id="more" class="secondary more" hidden>顯示更多群組</button>
     </main>
   </div>

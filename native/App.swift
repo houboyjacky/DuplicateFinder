@@ -87,20 +87,27 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
                  "recursive": body["recursive"] as? Bool ?? true])
         case "reveal":
             guard let path = body["path"] as? String,
-                  groups.contains(where: { ($0["keep"] as? [String: Any])?["path"] as? String == path })
-            else { return }
+                  groups.contains(where: { group in
+                      files(in: group).contains { ($0["path"] as? String)?.utf8.elementsEqual(path.utf8) == true }
+                  }) else { return }
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         case "trash":
-            guard task == nil, !cleaned, let root = result?["root"] as? String, !groups.isEmpty else { return }
-            let count = groups.reduce(0) { $0 + (($1["copies"] as? [[String: Any]])?.count ?? 0) }
+            guard task == nil, window.attachedSheet == nil, !cleaned,
+                  let root = result?["root"] as? String,
+                  let requested = body["paths"] as? [String], !requested.isEmpty else { return }
+            guard let plan = trashPlan(requested) else {
+                send(["type": "selectionError", "message": "清理選擇已失效。請每組至少保留一份，或重新掃描。"])
+                return
+            }
+            let count = requested.count
             let alert = NSAlert()
             alert.messageText = "將 \(count) 份副本移到垃圾桶？"
-            alert.informativeText = "每組會保留畫面上標示的檔案。移動前會重新確認內容及檔案狀態。"
+            alert.informativeText = "只會移動畫面上列為待移動的檔案。移動前會重新確認內容及檔案狀態。"
             alert.addButton(withTitle: "移到垃圾桶").hasDestructiveAction = true
             alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
             alert.beginSheetModal(for: window) { response in
                 guard response == .alertFirstButtonReturn else { return }
-                self.run(["action": "trash", "root": root, "groups": self.groups])
+                self.run(["action": "trash", "root": root, "groups": plan])
             }
         default:
             break
@@ -109,6 +116,38 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     private var groups: [[String: Any]] {
         result?["groups"] as? [[String: Any]] ?? []
+    }
+
+    private func files(in group: [String: Any]) -> [[String: Any]] {
+        guard let keep = group["keep"] as? [String: Any],
+              let copies = group["copies"] as? [[String: Any]] else { return [] }
+        return [keep] + copies
+    }
+
+    private func trashPlan(_ requested: [String]) -> [[String: Any]]? {
+        // Compare the exact path bytes, including on volumes that distinguish Unicode forms.
+        let paths = Set(requested.map { Data($0.utf8) })
+        guard paths.count == requested.count else { return nil }
+        var matched = Set<Data>()
+        var plan: [[String: Any]] = []
+        for group in groups {
+            var keep: [String: Any]?
+            var copies: [[String: Any]] = []
+            for file in files(in: group) {
+                guard let path = file["path"] as? String else { return nil }
+                let key = Data(path.utf8)
+                if paths.contains(key) {
+                    guard matched.insert(key).inserted else { return nil }
+                    copies.append(file)
+                } else if keep == nil {
+                    keep = file
+                }
+            }
+            guard !copies.isEmpty else { continue }
+            guard let keep else { return nil }
+            plan.append(["keep": keep, "copies": copies])
+        }
+        return matched == paths ? plan : nil
     }
 
     private func send(_ message: [String: Any]) {
@@ -191,11 +230,16 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 try input.fileHandleForWriting.write(contentsOf: payload)
                 try input.fileHandleForWriting.close()
                 var bytes = Data()
-                while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
+                var searchStart = 0
+                // Read what the worker has emitted now, without waiting to fill a large buffer.
+                while true {
+                    let chunk = output.fileHandleForReading.availableData
+                    guard !chunk.isEmpty else { break }
                     bytes.append(chunk)
-                    while let newline = bytes.firstIndex(of: 10) {
+                    while let newline = bytes[searchStart...].firstIndex(of: 10) {
                         let line = bytes.prefix(upTo: newline)
                         bytes = Data(bytes.suffix(from: bytes.index(after: newline)))
+                        searchStart = 0
                         guard let value = try JSONSerialization.jsonObject(with: line) as? [String: Any]
                         else { continue }
                         if value["type"] as? String == "progress" {
@@ -204,6 +248,7 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
                             terminal = value
                         }
                     }
+                    searchStart = bytes.count
                 }
                 process.waitUntilExit()
             } catch {

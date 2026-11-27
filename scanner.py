@@ -49,24 +49,30 @@ def open_checked(file):
             raise OSError("讀取期間檔案已變更")
 
 
-def digest(file, sampled):
+def digest(file, sampled, advance):
     hasher = hashlib.sha256()
     with open_checked(file) as stream:
         if sampled:
             for offset in (0, (file.size - SAMPLE) // 2, file.size - SAMPLE):
                 stream.seek(offset)
-                hasher.update(stream.read(SAMPLE))
+                block = stream.read(SAMPLE)
+                hasher.update(block)
+                advance(len(block))
         else:
             for block in iter(lambda: stream.read(BLOCK), b""):
                 hasher.update(block)
+                advance(len(block))
     return hasher.digest()
 
 
-def identical(first, second):
+def identical(first, second, advance=None):
     with open_checked(first) as left, open_checked(second) as right:
         while True:
             block = left.read(BLOCK)
-            if block != right.read(BLOCK):
+            other = right.read(BLOCK)
+            if advance is not None:
+                advance(len(block))
+            if block != other:
                 return False
             if not block:
                 return True
@@ -85,13 +91,17 @@ def extensions(value):
 def collect(root, suffixes, recursive, report, failed):
     sizes = defaultdict(list)
     seen = set()
-    scanned = 0
+    scanned = visited = folders = 0
     stack = [root]
     while stack:
         folder = stack.pop()
         try:
             with os.scandir(folder) as entries:
+                folders += 1
+                report("enumerate", visited, folders=folders, found=scanned)
                 for entry in entries:
+                    visited += 1
+                    report("enumerate", visited, folders=folders, found=scanned)
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             if recursive and Path(entry.name).suffix.casefold() not in PACKAGE_SUFFIXES:
@@ -108,18 +118,107 @@ def collect(root, suffixes, recursive, report, failed):
                         seen.add(info[:2])
                         sizes[info[2]].append(File(entry.path, info))
                         scanned += 1
-                        report("enumerate", scanned)
                     except OSError:
                         failed(entry.path)
         except OSError:
             if folder == root:
                 raise
             failed(folder)
+    report("enumerate", visited, folders=folders, found=scanned, force=True)
     return sizes, scanned
 
 
 def keep_order(file):
     return file.stamp[3], len(Path(file.path).parts), file.path.casefold(), file.path
+
+
+class StageProgress:
+    def __init__(self, report, phase, total):
+        self.report = report
+        self.phase = phase
+        self.total = total
+        self.done = 0
+        self.report(phase, 0, total, force=True)
+
+    @contextmanager
+    def item(self, size):
+        remaining = size
+
+        def advance(count):
+            nonlocal remaining
+            count = min(remaining, count)
+            remaining -= count
+            self.done += count
+            self.report(self.phase, self.done, self.total)
+
+        try:
+            yield advance
+        finally:
+            advance(remaining)
+
+    def finish(self):
+        self.report(self.phase, self.done, self.total, force=True)
+
+
+def hash_groups(buckets, report, phase, failed):
+    def sample(file):
+        return phase == "sample" and file.size > 3 * SAMPLE
+
+    def weight(file):
+        return 3 * SAMPLE if sample(file) else max(1, file.size)
+
+    progress = StageProgress(report, phase, sum(weight(file) for files in buckets for file in files))
+    matches = []
+    for files in buckets:
+        hashes = defaultdict(list)
+        for file in files:
+            with progress.item(weight(file)) as advance:
+                try:
+                    hashes[digest(file, sample(file), advance)].append(file)
+                except OSError:
+                    failed(file.path)
+        matches.extend(group for group in hashes.values() if len(group) > 1)
+    progress.finish()
+    return matches
+
+
+def verify_groups(buckets, root, report, failed):
+    total = sum(max(1, files[0].size) * (len(files) - 1) for files in buckets)
+    progress = StageProgress(report, "verify", total)
+    for files in buckets:
+        verified = []
+        for index, file in enumerate(sorted(files, key=keep_order)):
+            with progress.item(max(1, file.size) if index else 0) as advance:
+                try:
+                    check_location(file, root)
+                    for group in verified:
+                        # An earlier file may have changed since it became the representative.
+                        while group:
+                            try:
+                                check_location(group[0], root)
+                                break
+                            except OSError:
+                                failed(group.pop(0).path)
+                        if not group or identical(group[0], file, advance):
+                            group.append(file)
+                            break
+                    else:
+                        verified.append([file])
+                except OSError:
+                    failed(file.path)
+        for group in verified:
+            current = []
+            for file in group:
+                try:
+                    check_location(file, root)
+                    current.append(file)
+                except OSError:
+                    failed(file.path)
+            if len(current) > 1:
+                yield {"keep": current[0].payload(),
+                       "copies": [file.payload() for file in current[1:]],
+                       "size": current[0].size}
+    progress.finish()
 
 
 def scan(request, emit):
@@ -134,84 +233,23 @@ def scan(request, emit):
         if len(issues) < 30:
             issues.append(path)
 
-    def report(phase, done, total=None, force=False):
+    def report(phase, done, total=None, force=False, **extra):
         nonlocal last_report
         now = time.monotonic()
         if force or now - last_report >= 0.15:
-            emit({"type": "progress", "phase": phase, "done": done, "total": total})
+            emit({"type": "progress", "phase": phase, "done": done, "total": total, **extra})
             last_report = now
 
     suffixes = extensions(request["extensions"])
+    report("enumerate", 0, folders=0, found=0, force=True)
     sizes, scanned = collect(root, suffixes, request["recursive"], report, failed)
     buckets = [files for files in sizes.values() if len(files) > 1]
-    total = sum(map(len, buckets))
-    done = 0
-    report("compare", done, total, force=True)
-    groups = []
-
-    for files in buckets:
-        hashes = defaultdict(list)
-        for file in files:
-            try:
-                # Small files can go straight to a full hash.
-                sampled = file.size > 3 * SAMPLE
-                hashes[digest(file, sampled)].append(file)
-            except OSError:
-                failed(file.path)
-            done += 1
-            report("compare", done, total)
-
-        for matches in hashes.values():
-            if len(matches) < 2:
-                continue
-            full_hashes = defaultdict(list)
-            if matches[0].size > 3 * SAMPLE:
-                for file in matches:
-                    try:
-                        full_hashes[digest(file, False)].append(file)
-                    except OSError:
-                        failed(file.path)
-            else:
-                full_hashes[None] = matches
-
-            for candidates in full_hashes.values():
-                verified = []
-                for file in sorted(candidates, key=keep_order):
-                    try:
-                        for index, group in enumerate(verified):
-                            # Drop stale representatives and retry against an unchanged member.
-                            for representative in group[:]:
-                                try:
-                                    if stamp(os.lstat(representative.path)) != representative.stamp:
-                                        raise OSError("檔案已變更")
-                                    break
-                                except OSError:
-                                    group.remove(representative)
-                                    failed(representative.path)
-                            if group and identical(group[0], file):
-                                group.append(file)
-                                break
-                            if not group:
-                                verified[index] = [file]
-                                break
-                        else:
-                            verified.append([file])
-                    except OSError:
-                        failed(file.path)
-
-                for group in verified:
-                    current = []
-                    for file in group:
-                        try:
-                            check_location(file, root)
-                            current.append(file)
-                        except OSError:
-                            failed(file.path)
-                    if len(current) > 1:
-                        groups.append({"keep": current[0].payload(),
-                                       "copies": [file.payload() for file in current[1:]],
-                                       "size": current[0].size})
-
+    matches = hash_groups(buckets, report, "sample", failed) if buckets else []
+    large = [files for files in matches if files[0].size > 3 * SAMPLE]
+    exact = [files for files in matches if files[0].size <= 3 * SAMPLE]
+    if large:
+        exact.extend(hash_groups(large, report, "hash", failed))
+    groups = list(verify_groups(exact, root, report, failed)) if exact else []
     groups.sort(key=lambda group: (-group["size"] * len(group["copies"]), group["keep"]["path"]))
     return {"root": root, "scanned": scanned, "groups": groups,
             "skipped": skipped, "issues": issues}

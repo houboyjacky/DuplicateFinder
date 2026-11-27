@@ -107,7 +107,7 @@ dd { font-size: clamp(16px, 2.6vw, 25px); font-weight: 720; font-variant-numeric
 .empty-mark i { width: 18px; height: 23px; border: 1.5px solid var(--accent); border-radius: 4px; position: absolute; left: 18px; top: 16px; }
 .empty-mark i + i { left: 24px; top: 21px; background: #fafaff; }
 progress { accent-color: var(--accent); width: min(100%, 240px); }
-.groups { display: grid; gap: 12px; }
+.groups { display: grid; gap: 12px; min-inline-size: 0; border: 0; padding: 0; margin: 0; }
 .group { overflow: hidden; }
 .group-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .group-head h3 { overflow-wrap: anywhere; }
@@ -119,8 +119,23 @@ progress { accent-color: var(--accent); width: min(100%, 240px); }
 .kept .secondary { flex: none; }
 details { font-size: 14px; }
 summary { padding: 11px 16px; min-height: 44px; cursor: pointer; font-weight: 650; }
-.files, .issues ul { padding: 0 16px 12px 34px; margin: 0; }
-.files li, .issues li { padding: 5px 0; overflow-wrap: anywhere; }
+.issues ul { padding: 0 16px 12px 34px; margin: 0; }
+.issues li { padding: 5px 0; overflow-wrap: anywhere; }
+.selection-hint { color: var(--muted); font-size: 13px; padding: 0 16px 8px; }
+.files { list-style: none; margin: 0; padding: 0 16px 12px; }
+.files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.file-name { min-width: 0; overflow-wrap: anywhere; }
+.file-option { flex: none; padding-inline: 5px; }
+.file-option input:checked + span, .file-outcome { color: var(--green); }
+.file-outcome { flex: none; font-size: 13px; }
+.file-more { margin: 0 16px 12px; }
 .issues, .error { border: 1px solid #eccdb4; background: #fff7ed; color: #774527; border-radius: 10px; margin: 12px 0; overflow-wrap: anywhere; }
 .error { padding: 12px; }
 .more { display: block; margin: 14px auto 0; }
