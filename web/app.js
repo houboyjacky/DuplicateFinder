@@ -3,6 +3,9 @@
 const byId = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("zh-TW");
 const pageSize = 36;
+const windowsToken = window.duplicateFinderWindowsToken;
+const trashLabel = windowsToken ? "移到資源回收筒" : "移到垃圾桶";
+let windowsBridge = Promise.resolve();
 let folder = "";
 let groups = [];
 let rendered = 0;
@@ -15,12 +18,17 @@ let scanId = null;
 let sessionCaption = "";
 
 function post(action, values = {}) {
-  const bridge = window.webkit?.messageHandlers?.duplicateFinder;
-  if (!bridge) {
-    showError("請從 macOS 的 Duplicate Finder App 開啟此介面。");
-    return;
+  const message = { action, ...values };
+  const macBridge = window.webkit?.messageHandlers?.duplicateFinder;
+  if (macBridge) {
+    macBridge.postMessage(message);
+  } else if (windowsToken && window.pywebview?.api) {
+    windowsBridge = windowsBridge
+      .then(() => window.pywebview.api.post(windowsToken, message))
+      .catch(() => showError("無法與桌面程式通訊，請重新開啟 App。"));
+  } else {
+    showError("請從 Duplicate Finder 桌面 App 開啟此介面。");
   }
-  bridge.postMessage({ action, ...values });
 }
 
 function element(tag, text, className) {
@@ -87,7 +95,7 @@ function showIssues(title, messages) {
 
 function showSelection() {
   const count = number.format(pending.size);
-  byId("trash").textContent = pending.size ? "移到垃圾桶（" + count + " 份）" : "移到垃圾桶";
+  byId("trash").textContent = pending.size ? trashLabel + "（" + count + " 份）" : trashLabel;
   byId("trash").disabled = busy || !pending.size;
   byId("size-label").textContent = "待移動大小";
   byId("copy-size").textContent = bytes(pendingBytes);
@@ -103,7 +111,7 @@ function groupCard(group) {
   const folders = element("span", "", "path");
   location.append(element("strong", "保留資料夾"), folders);
   const firstRetained = () => group.files.find((file) => group.retained.has(file));
-  const reveal = element("button", "在 Finder 顯示", "secondary");
+  const reveal = element("button", windowsToken ? "在檔案總管顯示" : "在 Finder 顯示", "secondary");
   reveal.type = "button";
   reveal.addEventListener("click", () => {
     const first = firstRetained();
@@ -114,7 +122,34 @@ function groupCard(group) {
   const choices = element("details");
   const summary = element("summary");
   const inputs = new Map();
+  const hint = element("p", "", "selection-hint");
   choices.append(summary);
+
+  function select(file) {
+    const oldSize = group.retained.size;
+    group.retained = new Set(file ? [file] : group.files);
+    for (const item of group.files) {
+      if (group.retained.has(item)) pending.delete(item.path);
+      else pending.add(item.path);
+    }
+    pendingBytes += (oldSize - group.retained.size) * group.size;
+    for (const note of choices.querySelectorAll(".prior-keep")) note.hidden = true;
+    refresh();
+    showSelection();
+    if (scanId) post("selection", { id: scanId, pending: [...pending] });
+  }
+
+  function radio(file, text, className) {
+    const label = element("label", "", className);
+    const input = element("input");
+    input.type = "radio";
+    input.name = "retain-" + group.index;
+    input.setAttribute("aria-label", file ? "保留 " + file.path : text);
+    input.addEventListener("change", () => { if (input.checked) select(file); });
+    inputs.set(file, input);
+    label.append(input, element("span", text));
+    return label;
+  }
 
   function refresh() {
     const first = firstRetained();
@@ -124,8 +159,13 @@ function groupCard(group) {
     summary.textContent = cleanupFinished
       ? "檢視 " + number.format(group.files.length) + " 份檔案的整理結果"
       : "調整保留檔案（" + number.format(group.files.length - group.retained.size) + " 份待移動）";
+    const skipped = group.retained.size === group.files.length;
+    const inherited = !skipped && group.retained.size > 1;
+    hint.textContent = inherited
+      ? "沿用上次保留 " + number.format(group.retained.size) + " 份的選擇。改選後會只保留一份。"
+      : "每組選一份保留，或略過整組。";
     for (const [file, input] of inputs) {
-      input.disabled = group.retained.size === 1 && group.retained.has(file);
+      input.checked = file ? group.retained.size === 1 && group.retained.has(file) : skipped;
     }
   }
 
@@ -135,35 +175,18 @@ function groupCard(group) {
     name.append(element("strong", file.name), element("span", file.folder, "path"));
     row.append(name);
     if (cleanupFinished) {
-      const outcome = group.retained.has(file) ? "已保留" : removed.has(file.path) ? "已移到垃圾桶" : "未移動";
+      const outcome = group.retained.has(file) ? "已保留" : removed.has(file.path) ? "已" + trashLabel : "未移動";
       row.append(element("span", outcome, "file-outcome"));
       return row;
     }
 
-    const label = element("label", "", "checkbox file-option");
-    const input = element("input");
-    input.type = "checkbox";
-    input.checked = group.retained.has(file);
-    input.setAttribute("aria-label", "保留 " + file.path);
-    inputs.set(file, input);
-    input.addEventListener("change", () => {
-      if (input.checked) {
-        group.retained.add(file);
-        pending.delete(file.path);
-        pendingBytes -= group.size;
-      } else if (group.retained.size > 1) {
-        group.retained.delete(file);
-        pending.add(file.path);
-        pendingBytes += group.size;
-      } else {
-        input.checked = true;
-      }
-      refresh();
-      showSelection();
-      if (scanId) post("selection", { id: scanId, pending: [...pending] });
-    });
-    label.append(input, element("span", "保留"));
-    row.append(label);
+    row.append(radio(file, "保留", "checkbox file-option"));
+    if (group.retained.size > 1 && group.retained.size < group.files.length) {
+      const previous = element("small", "上次選擇保留");
+      previous.hidden = !group.retained.has(file);
+      name.append(previous);
+      previous.className = "prior-keep";
+    }
     return row;
   }
 
@@ -181,7 +204,7 @@ function groupCard(group) {
       refresh();
     }
     more.addEventListener("click", appendFiles);
-    if (!cleanupFinished) choices.append(element("p", "每組至少保留一份。未勾選的檔案會列為待移動。", "selection-hint"));
+    if (!cleanupFinished) choices.append(hint, radio(null, "略過這組，保留全部", "checkbox skip-group"));
     choices.append(list, more);
     appendFiles();
   });
@@ -219,7 +242,7 @@ function showResults(message) {
     + " · " + date.format(new Date(message.savedAt * 1000));
   savedStatus(message.saved);
   const savedPending = Array.isArray(message.pending) ? new Set(message.pending) : null;
-  groups = message.groups.map(({ keep, copies, size }) => {
+  groups = message.groups.map(({ keep, copies, size }, index) => {
     const files = [keep, ...copies];
     const retained = new Set();
     for (const file of files) {
@@ -230,7 +253,7 @@ function showResults(message) {
         retained.add(file);
       }
     }
-    return { files, retained, size };
+    return { files, retained, size, index };
   });
   showSelection();
   byId("metrics").hidden = false;
@@ -273,7 +296,7 @@ function showCleanup(message) {
   byId("groups").replaceChildren();
   rendered = 0;
   appendGroups();
-  state("副本整理完成", "已將 " + number.format(removed.size) + " 份副本移到垃圾桶。");
+  state("副本整理完成", "已將 " + number.format(removed.size) + " 份副本" + trashLabel + "。");
   if (message.failed.length) {
     showIssues("有 " + number.format(message.failed.length) + " 份副本未移動",
       message.failed.map(({ path, reason }) => path + " · " + reason));
@@ -361,4 +384,12 @@ byId("trash").addEventListener("click", () => {
 });
 byId("more").addEventListener("click", appendGroups);
 
-if (window.webkit?.messageHandlers?.duplicateFinder) post("ready");
+if (windowsToken) {
+  // Keep the embedded view on the bundled interface when a file or link is dropped.
+  window.addEventListener("dragover", (event) => event.preventDefault());
+  window.addEventListener("drop", (event) => event.preventDefault());
+  if (window.pywebview?.api) post("ready");
+  else window.addEventListener("pywebviewready", () => post("ready"), { once: true });
+} else if (window.webkit?.messageHandlers?.duplicateFinder) {
+  post("ready");
+}

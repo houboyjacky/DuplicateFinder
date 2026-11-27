@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+version="$(cat VERSION)"
 python_bin="${PYTHON_BIN:-$(command -v python3)}"
 "$python_bin" -c 'import sys; assert sys.version_info >= (3, 9), "Python 3.9+ is required"'
 python_bin="$("$python_bin" -c 'import sys; print(sys.executable)')"
@@ -24,7 +25,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$stage/AppIcon.iconset" -o "$resources/AppIcon.icns"
 
-"$python_bin" - "$contents/Info.plist" "$python_bin" <<'PY'
+"$python_bin" - "$contents/Info.plist" "$python_bin" "$version" <<'PY'
 import plistlib, sys
 
 with open(sys.argv[1], "wb") as out:
@@ -34,8 +35,8 @@ with open(sys.argv[1], "wb") as out:
         "CFBundleExecutable": "DuplicateFinder",
         "CFBundleIdentifier": "local.duplicates.finder",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "1.2.0",
-        "CFBundleVersion": "3",
+        "CFBundleShortVersionString": sys.argv[3],
+        "CFBundleVersion": sys.argv[3],
         "CFBundleIconFile": "AppIcon.icns",
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,

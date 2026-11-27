@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 
+WINDOWS = os.name == "nt"
 BLOCK = 1024 * 1024
 SAMPLE = 64 * 1024
 PACKAGE_SUFFIXES = {".app", ".bundle", ".framework", ".plugin", ".photoslibrary",
@@ -32,15 +33,28 @@ class File:
                 "name": os.path.basename(self.path), "stamp": self.stamp}
 
 
+def is_reparse_point(info):
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def stamp(info):
-    if not stat.S_ISREG(info.st_mode):
+    if not stat.S_ISREG(info.st_mode) or is_reparse_point(info):
         raise OSError("不是一般檔案")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    created_or_changed = getattr(info, "st_birthtime_ns", info.st_ctime_ns) if WINDOWS else info.st_ctime_ns
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, created_or_changed
 
 
 @contextmanager
 def open_checked(file):
-    fd = os.open(file.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if WINDOWS:
+        # Check the path and the opened handle. A replacement between these checks
+        # cannot pass unless it still identifies the same file.
+        if stamp(os.lstat(file.path)) != file.stamp:
+            raise OSError("檔案已變更")
+        flags = os.O_RDONLY | os.O_BINARY
+    else:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(file.path, flags)
     with os.fdopen(fd, "rb") as stream:
         if stamp(os.fstat(stream.fileno())) != file.stamp:
             raise OSError("檔案已變更")
@@ -103,6 +117,8 @@ def collect(root, suffixes, recursive, report, failed):
                     visited += 1
                     report("enumerate", visited, folders=folders, found=scanned)
                     try:
+                        if WINDOWS and is_reparse_point(entry.stat(follow_symlinks=False)):
+                            continue
                         if entry.is_dir(follow_symlinks=False):
                             if recursive and Path(entry.name).suffix.casefold() not in PACKAGE_SUFFIXES:
                                 stack.append(entry.path)
@@ -112,10 +128,12 @@ def collect(root, suffixes, recursive, report, failed):
                         if suffixes and not any(entry.name.casefold().endswith(ext)
                                                 and len(entry.name) > len(ext) for ext in suffixes):
                             continue
-                        info = stamp(entry.stat(follow_symlinks=False))
-                        if info[:2] in seen:
-                            continue
-                        seen.add(info[:2])
+                        # Windows directory enumeration omits inode and device IDs.
+                        info = stamp(os.lstat(entry.path) if WINDOWS else entry.stat(follow_symlinks=False))
+                        if info[1]:
+                            if info[:2] in seen:
+                                continue
+                            seen.add(info[:2])
                         sizes[info[2]].append(File(entry.path, info))
                         scanned += 1
                     except OSError:
@@ -258,7 +276,8 @@ def scan(request, emit):
 def check_location(file, root):
     try:
         path = Path(file.path)
-        if str(path.resolve(strict=True)) != file.path or root not in map(str, path.parents):
+        if (os.path.normcase(str(path.resolve(strict=True))) != os.path.normcase(file.path)
+                or Path(root) not in path.parents):
             raise OSError("檔案已離開掃描資料夾")
         if stamp(os.lstat(path)) != file.stamp:
             raise OSError("檔案已變更")
@@ -269,7 +288,7 @@ def check_location(file, root):
 def cleanup_root(root, expected, uuid_for):
     def identity():
         info = os.lstat(root)
-        if not stat.S_ISDIR(info.st_mode):
+        if not stat.S_ISDIR(info.st_mode) or is_reparse_point(info):
             raise OSError("掃描資料夾已變更。請接回原磁碟或重新掃描。")
         return info.st_dev, info.st_ino
 
@@ -358,6 +377,19 @@ def mac_trash(library):
     return native_move
 
 
+def scan_with_volume(request, emit, uuid_for):
+    root = str(Path(request["root"]).resolve(strict=True))
+    info = os.lstat(root)
+    expected = {"device": info.st_dev, "inode": info.st_ino, "uuid": uuid_for(root)}
+    result = scan({**request, "root": root}, emit)
+    if result["root"] != root:
+        raise OSError("掃描期間資料夾已變更。請重新掃描。")
+    device, _ = cleanup_root(root, expected, uuid_for)
+    if device != expected["device"]:
+        raise OSError("掃描期間磁碟已重新掛載。請重新掃描。")
+    return {**result, "volume": expected}
+
+
 def main():
     def emit(message):
         print(json.dumps(message), flush=True)
@@ -371,17 +403,8 @@ def main():
                 raise OSError("找不到 macOS 清理元件。請重新建置 App。")
             result = trash(request, emit, mac_trash(library), mac_volume(library))
         else:
-            root = str(Path(request["root"]).resolve(strict=True))
-            info = os.lstat(root)
             uuid_for = mac_volume(library) if library is not None else lambda _: None
-            expected = {"device": info.st_dev, "inode": info.st_ino, "uuid": uuid_for(root)}
-            result = scan({**request, "root": root}, emit)
-            if result["root"] != root:
-                raise OSError("掃描期間資料夾已變更。請重新掃描。")
-            device, _ = cleanup_root(root, expected, uuid_for)
-            if device != expected["device"]:
-                raise OSError("掃描期間磁碟已重新掛載。請重新掃描。")
-            result["volume"] = expected
+            result = scan_with_volume(request, emit, uuid_for)
         emit({"type": "result", **result})
     except (OSError, ValueError, KeyError) as error:
         emit({"type": "error", "message": str(error)})

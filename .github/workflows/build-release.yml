@@ -1,0 +1,94 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          architecture: x64
+          cache: pip
+          cache-dependency-path: windows/requirements-build.txt
+      - name: Install build dependencies
+        run: python -m pip install -r windows/requirements-build.txt
+      - name: Test scanning, cleanup planning, and session restore
+        run: python -m unittest discover -s tests -v
+      - name: Package the standalone executable
+        run: ./windows/build.ps1
+      - name: Launch the packaged WebView2 interface
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "duplicate-finder-smoke.txt"
+          $process = Start-Process "dist/windows/DuplicateFinder-Windows-x64.exe" `
+            -ArgumentList "--smoke-ui", "`"$report`"" -PassThru
+          if (!$process.WaitForExit(75000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "Packaged app smoke test timed out."
+          }
+          if (!(Test-Path $report)) { throw "The packaged app produced no smoke test report." }
+          $result = Get-Content $report -Raw
+          if ($process.ExitCode -ne 0 -or $result.Trim() -ne "OK") { throw $result }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: DuplicateFinder-Windows-x64
+          path: |
+            dist/windows/DuplicateFinder-Windows-x64.exe
+            dist/windows/SHA256SUMS.txt
+          if-no-files-found: error
+
+  macos:
+    name: macOS compatibility
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - run: python -m unittest discover -s tests -v
+      - run: node --check web/app.js
+      - run: ./build.sh
+      - run: codesign --verify --strict --deep "dist/Duplicate Finder.app"
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: DuplicateFinder-Windows-x64
+          path: release
+      - name: Validate tag and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$RELEASE_TAG" = "v$(cat VERSION)"
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
+            --title "Duplicate Finder $RELEASE_TAG" \
+            release/DuplicateFinder-Windows-x64.exe release/SHA256SUMS.txt LICENSE

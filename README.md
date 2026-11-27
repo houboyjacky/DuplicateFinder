@@ -1,36 +1,43 @@
 # Duplicate Finder
 
-Duplicate Finder 是使用 Python 比對檔案的 macOS 工具。原生視窗內使用 WKWebView 呈現繁體中文介面。
+離線桌面工具，依檔案內容找出重複副本。Windows 與 macOS 共用繁體中文 Web UI 和 Python 掃描核心。
 
-## 使用方式
+## 下載與啟動
 
-1. 從 Finder 開啟 `dist/Duplicate Finder.app`。
-2. 按「選擇資料夾」，選擇掃描範圍。
-3. 副檔名可留空，或填入 `jpg, png, pdf`、`.JPG`、`*.pdf` 等格式。預設包含子資料夾。
-4. 按「開始掃描」。尋找檔案時會更新已讀取資料夾、檢查項目與符合條件的檔案數。篩選、完整雜湊與逐位元組確認各有階段進度。
-5. 每組會先勾選一份檔案保留，並顯示保留資料夾。展開「調整保留檔案」可改勾其他檔案或保留多份，且每組至少保留一份。
-6. 如要清理，按「移到垃圾桶」並確認。App 只會移動未勾選的檔案，可從 macOS 垃圾桶還原。
+- **Windows 10／11 x64**：從 [GitHub Releases](https://github.com/houboyjacky/DuplicateFinder/releases/latest) 下載 `DuplicateFinder-Windows-x64.exe` 並開啟。執行檔內含 Python，電腦需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。每版附有 `SHA256SUMS.txt`，可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核對。此版本使用未簽章的執行檔。
+- **macOS 12 或更新版本**：目前從原始碼在自己的 Mac 建置。執行 `./build.sh`，再從 Finder 開啟 `dist/Duplicate Finder.app`。需要 Python 3.9 以上與 Xcode 或 Command Line Tools。
+
+## 掃描及清理
+
+1. 選擇資料夾。副檔名可留空掃描全部，也可填入 `jpg, png, pdf` 或 `*.pdf`。預設包含子資料夾。
+2. 開始掃描。尋找階段會更新資料夾和檔案數。進入篩選、完整雜湊及逐位元組比對後，會顯示各階段百分比。
+3. 每組預選最早修改的檔案。時間相同時優先保留路徑較淺的一份，再按路徑排序。展開「調整保留檔案」可單選另一份，或選「略過這組，保留全部」。畫面會顯示保留資料夾，也能用 Finder 或檔案總管定位。早期版本存下的多份保留選擇會維持到你改選該組。
+4. 確認後，App 會重新核對磁碟、檔案狀態與內容，再將待移動檔案送到 Windows 資源回收筒或 macOS 垃圾桶。無法安全回收的檔案會留在原處。Windows 網路磁碟與未提供資源回收筒的卸除式磁碟可掃描，清理時會保留副本。
 
 ## 接續上次掃描
 
-最近一次完成的掃描和每次勾選會自動儲存在這台 Mac。重新開啟 App 會載入該結果，外接硬碟暫時未接上也可以調整勾選。清理前請接回原磁碟，App 會檢查位置、檔案狀態與內容。新的完整掃描會取代上次紀錄。
+App 會自動儲存最近一次完成的掃描及保留選擇。重開後可以離線檢視和改選。清理前請接回原磁碟。Windows 請使用原磁碟代號，macOS 請使用原掛載路徑。新的完整掃描會取代上次紀錄。
 
-## 比對與保留規則
+紀錄只留在這台電腦。Windows 使用 `%LOCALAPPDATA%\DuplicateFinder`，macOS 使用 `~/Library/Application Support/local.duplicates.finder`。
 
-- 先按檔案大小分組。較大的同尺寸檔案先對開頭、中間與結尾取樣，取樣一致的候選才計算完整 SHA-256。
-- Python 的原生雜湊實作用 CPU 計算，並以區塊串流讀取。雜湊一致的候選會逐位元組確認資料內容。
-- 每組優先保留最早修改的檔案。同時間依序比較路徑層級及名稱，以固定順序選擇。
-- 比對範圍是檔案主要資料內容。延伸屬性、標籤與資源分支可能各自不同。
-- 掃描包含隱藏檔案，略過符號連結、常見 macOS 套件目錄與同一實體檔案的硬連結別名。沒讀取權限或掃描時變更的項目會列在結果。
-- 移動前會再比對內容、檢查檔案位置及狀態。如果找不到保留檔案或檔案已變更，該副本會留在原位置。
+## 比對方式
 
-## 在本機建置
+先按大小分組，大檔案用開頭、中間和結尾的取樣縮小候選，再計算完整 SHA-256，最後逐位元組確認。全程由 CPU 分段處理檔案內容。延伸屬性、資源分支、標籤及替代資料流可能不同。掃描略過符號連結、Windows 重新解析點、常見 macOS 套件目錄和同一實體檔案的硬連結別名。
 
-需要 macOS 12 或更新版本、Python 3.9 或更新版本與 Xcode 或其 Command Line Tools。建置會記錄本機 Python 的執行檔路徑，並依目前的 Mac 架構編譯 App。
+## 本機開發與發佈
 
-```sh
-./build.sh
-open "dist/Duplicate Finder.app"
+Windows 建置需要 x64 Python 3.13、PowerShell 7 和 WebView2 Runtime。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r windows/requirements-build.txt
+.\windows\build.ps1 -Python .\.venv\Scripts\python.exe
 ```
 
-也可用 `PYTHON_BIN=/absolute/path/to/python3 ./build.sh` 指定 Python。App 在本機執行，不會連線上傳檔案。Logo 原圖位於 `assets/logo.png`。
+Windows 輸出位於 `dist/windows/`。可執行 `python -m unittest discover -s tests -v` 驗證掃描和工作階段。macOS 建置可透過 `PYTHON_BIN` 指定本機 Python。
+
+GitHub Actions 在 pull request 和 `main` 更新時執行測試、建置 Windows 執行檔並檢查 macOS 相容性。發佈時更新 `VERSION`，將對應的 `v<major>.<minor>.<patch>` tag 推到 GitHub。兩個平台檢查通過後，工作流程會自動發佈 Windows 執行檔與 SHA-256 校驗檔。
+
+## 授權
+
+本專案採 [MIT License](LICENSE)。隨 Windows 執行檔使用的第三方元件適用各自的授權。
