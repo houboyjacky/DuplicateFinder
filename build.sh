@@ -34,8 +34,8 @@ with open(sys.argv[1], "wb") as out:
         "CFBundleExecutable": "DuplicateFinder",
         "CFBundleIdentifier": "local.duplicates.finder",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "1.1.0",
-        "CFBundleVersion": "2",
+        "CFBundleShortVersionString": "1.2.0",
+        "CFBundleVersion": "3",
         "CFBundleIconFile": "AppIcon.icns",
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
@@ -43,7 +43,7 @@ with open(sys.argv[1], "wb") as out:
     }, out)
 PY
 export MACOSX_DEPLOYMENT_TARGET=12.0
-xcrun swiftc -O native/App.swift -o "$contents/MacOS/DuplicateFinder"
+xcrun swiftc -O native/main.swift native/ScanStore.swift -o "$contents/MacOS/DuplicateFinder"
 xcrun clang -O2 -dynamiclib -framework Foundation native/Trash.m -o "$resources/libNativeTrash.dylib"
 codesign --force --sign - "$stage/$name"
 

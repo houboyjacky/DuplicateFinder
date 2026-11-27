@@ -85,6 +85,8 @@ main { padding: clamp(18px, 3.2vw, 38px); }
 .results-heading p { margin-top: 8px; color: var(--muted); font-size: 14px; }
 .danger { border-color: #e6bac3; color: var(--red); background: #fff7f8; }
 .danger:hover:enabled { background: #fce8ec; }
+.session-status { margin: 0 0 12px; color: var(--green); font-size: 13px; }
+.session-warning { color: var(--red); }
 .metrics { margin: 0 0 18px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .metrics div, .group { background: var(--white); border: 1px solid var(--line); border-radius: 14px; }
 .metrics div { padding: 12px clamp(8px, 2vw, 18px); }

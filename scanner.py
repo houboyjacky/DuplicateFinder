@@ -266,16 +266,50 @@ def check_location(file, root):
         raise OSError("檔案路徑已變更") from error
 
 
-def trash(request, emit, move):
+def cleanup_root(root, expected, uuid_for):
+    def identity():
+        info = os.lstat(root)
+        if not stat.S_ISDIR(info.st_mode):
+            raise OSError("掃描資料夾已變更。請接回原磁碟或重新掃描。")
+        return info.st_dev, info.st_ino
+
+    def volume_error():
+        return OSError("無法確認原本的掃描資料夾。請接回原磁碟或重新掃描。")
+
+    device, inode = identity()
+    uuid = expected.get("uuid")
+    if inode != expected["inode"] or (uuid and uuid != uuid_for(root)):
+        raise volume_error()
+    if device != expected["device"] and not uuid:
+        raise volume_error()
+
+    def assert_current():
+        if identity() != (device, inode):
+            raise volume_error()
+
+    return device, assert_current
+
+
+def trash(request, emit, move, uuid_for=None):
     moved = []
     failed = []
     root = request["root"]
     total = sum(len(group["copies"]) for group in request["groups"])
+    volume = request.get("volume")
+    if volume:
+        device, assert_root = cleanup_root(root, volume, uuid_for)
+
+    def saved_file(item):
+        original = tuple(item["stamp"])
+        if volume and original[0] == volume["device"]:
+            original = (device, *original[1:])
+        return File(item["path"], original)
+
     last_report = 0.0
     for group in request["groups"]:
-        keep = File(group["keep"]["path"], tuple(group["keep"]["stamp"]))
+        keep = saved_file(group["keep"])
         for item in group["copies"]:
-            copy = File(item["path"], tuple(item["stamp"]))
+            copy = saved_file(item)
             try:
                 check_location(keep, root)
                 check_location(copy, root)
@@ -283,6 +317,8 @@ def trash(request, emit, move):
                     raise OSError("檔案內容已變更")
                 check_location(keep, root)
                 check_location(copy, root)
+                if volume:
+                    assert_root()
                 move(copy.path)
                 moved.append(copy.path)
             except OSError as error:
@@ -295,8 +331,21 @@ def trash(request, emit, move):
     return {"moved": moved, "failed": failed}
 
 
-def mac_trash():
-    library = ctypes.CDLL(str(Path(__file__).with_name("libNativeTrash.dylib")))
+def mac_volume(library):
+    get_uuid = library.volume_uuid
+    get_uuid.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char), ctypes.c_size_t]
+    get_uuid.restype = ctypes.c_int
+
+    def uuid_for(path):
+        buffer = ctypes.create_string_buffer(128)
+        if get_uuid(os.fsencode(path), buffer, len(buffer)):
+            return buffer.value.decode("ascii")
+        return None
+
+    return uuid_for
+
+
+def mac_trash(library):
     move = library.move_to_trash
     move.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char), ctypes.c_size_t]
     move.restype = ctypes.c_int
@@ -315,8 +364,24 @@ def main():
 
     try:
         request = json.load(sys.stdin)
-        result = (trash(request, emit, mac_trash()) if request["action"] == "trash"
-                  else scan(request, emit))
+        library_path = Path(__file__).with_name("libNativeTrash.dylib")
+        library = ctypes.CDLL(str(library_path)) if library_path.exists() else None
+        if request["action"] == "trash":
+            if library is None:
+                raise OSError("找不到 macOS 清理元件。請重新建置 App。")
+            result = trash(request, emit, mac_trash(library), mac_volume(library))
+        else:
+            root = str(Path(request["root"]).resolve(strict=True))
+            info = os.lstat(root)
+            uuid_for = mac_volume(library) if library is not None else lambda _: None
+            expected = {"device": info.st_dev, "inode": info.st_ino, "uuid": uuid_for(root)}
+            result = scan({**request, "root": root}, emit)
+            if result["root"] != root:
+                raise OSError("掃描期間資料夾已變更。請重新掃描。")
+            device, _ = cleanup_root(root, expected, uuid_for)
+            if device != expected["device"]:
+                raise OSError("掃描期間磁碟已重新掛載。請重新掃描。")
+            result["volume"] = expected
         emit({"type": "result", **result})
     except (OSError, ValueError, KeyError) as error:
         emit({"type": "error", "message": str(error)})

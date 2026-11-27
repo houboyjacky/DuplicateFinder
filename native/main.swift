@@ -10,7 +10,11 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var result: [String: Any]?
     private var task: Process?
     private var trashing = false
-    private var cleaned = false
+    private let store = ScanStore.applicationStore()
+    private var snapshot: [String: Any]?
+    private var edits: [String: Any] = [:]
+    private var didRestore = false
+    private var cleaned: Bool { edits["cleanup"] != nil }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -65,6 +69,13 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
 
         switch action {
+        case "ready":
+            restore()
+        case "selection":
+            guard task == nil, !cleaned, let id = body["id"] as? String,
+                  id == snapshot?["id"] as? String, let pending = body["pending"] as? [String] else { return }
+            edits["pending"] = pending
+            sendSaved(saveEdits())
         case "choose":
             guard task == nil else { return }
             let panel = NSOpenPanel()
@@ -76,12 +87,12 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
             panel.beginSheetModal(for: window) { response in
                 guard response == .OK, let url = panel.url else { return }
                 self.folder = url
-                self.result = nil
+                self.clearActiveScan()
                 self.send(["type": "folder", "path": url.path])
             }
         case "scan":
             guard task == nil, let folder else { return }
-            result = nil
+            clearActiveScan()
             run(["action": "scan", "root": folder.path,
                  "extensions": body["extensions"] as? String ?? "",
                  "recursive": body["recursive"] as? Bool ?? true])
@@ -99,6 +110,11 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 send(["type": "selectionError", "message": "清理選擇已失效。請每組至少保留一份，或重新掃描。"])
                 return
             }
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else {
+                send(["type": "selectionError", "message": "掃描資料夾目前無法存取。請接回原磁碟後再清理。"])
+                return
+            }
             let count = requested.count
             let alert = NSAlert()
             alert.messageText = "將 \(count) 份副本移到垃圾桶？"
@@ -107,7 +123,10 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
             alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
             alert.beginSheetModal(for: window) { response in
                 guard response == .alertFirstButtonReturn else { return }
-                self.run(["action": "trash", "root": root, "groups": plan])
+                self.edits["pending"] = requested
+                var request: [String: Any] = ["action": "trash", "root": root, "groups": plan]
+                request["volume"] = self.result?["volume"]
+                self.run(request)
             }
         default:
             break
@@ -155,19 +174,99 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
                                 in: nil, in: .page, completionHandler: nil)
     }
 
-    private func receive(_ message: [String: Any], action: String) {
+    private func clearActiveScan() {
+        result = nil
+        snapshot = nil
+        edits = [:]
+    }
+
+    private func saveEdits() -> Bool {
+        guard let id = snapshot?["id"] as? String, snapshot?["saved"] as? Bool == true else { return false }
+        edits["id"] = id
+        do {
+            try store.saveEdits(edits)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func sendSaved(_ saved: Bool) {
+        send(["type": "saved", "ok": saved])
+    }
+
+    private func restore() {
+        guard !didRestore else { return }
+        didRestore = true
+        do {
+            guard let stored = try store.load(), let scan = stored.scan["result"] as? [String: Any],
+                  let path = scan["root"] as? String else { return }
+            snapshot = stored.scan
+            snapshot?["saved"] = true
+            result = scan
+            folder = URL(fileURLWithPath: path, isDirectory: true)
+            edits = stored.edits ?? [:]
+            if let pending = edits["pending"] as? [String], trashPlan(pending) == nil {
+                edits.removeValue(forKey: "pending")
+            }
+            displayScan(scan, restored: true)
+        } catch {
+            send(["type": "selectionError", "message": "無法載入上次儲存的掃描。重新掃描後可建立新的紀錄。"])
+        }
+    }
+
+    private func receive(_ message: [String: Any], request: [String: Any], action: String) {
         guard message["type"] as? String == "result" else {
-            send(message)
+            if action == "trash" {
+                // The worker only emits a top-level error when cleanup could not begin.
+                edits.removeValue(forKey: "cleanup")
+                send(["type": "cleanupBlocked", "message": message["message"] ?? "無法開始清理。"])
+                sendSaved(saveEdits())
+            } else {
+                send(message)
+            }
             return
         }
         if action == "trash" {
-            cleaned = true
-            send(["type": "trashed", "moved": message["moved"] ?? [], "failed": message["failed"] ?? []])
+            let moved = message["moved"] as? [String] ?? []
+            let failed = message["failed"] as? [[String: Any]] ?? []
+            if moved.isEmpty && !failed.isEmpty {
+                edits.removeValue(forKey: "cleanup")
+                send(["type": "cleanupBlocked", "message": "這次沒有移動檔案。請檢查下列項目後再試。",
+                      "failed": failed])
+                sendSaved(saveEdits())
+                return
+            }
+            let outcome: [String: Any] = ["moved": moved, "failed": failed]
+            edits["cleanup"] = "finished"
+            edits["outcome"] = outcome
+            send(["type": "trashed"].merging(outcome) { current, _ in current })
+            sendSaved(saveEdits())
             return
         }
+
         result = message
-        cleaned = false
+        edits = [:]
+        let record: [String: Any] = [
+            "version": 1, "id": UUID().uuidString, "savedAt": Date().timeIntervalSince1970,
+            "extensions": request["extensions"] ?? "", "recursive": request["recursive"] ?? true,
+            "result": message
+        ]
+        snapshot = record
+        do {
+            try store.saveScan(record)
+            snapshot?["saved"] = true
+            // Reset the edit record only after the replacement scan is committed.
+            _ = saveEdits()
+        } catch {
+            snapshot?["saved"] = false
+        }
+        displayScan(message, restored: false)
+    }
+
+    private func displayScan(_ message: [String: Any], restored: Bool) {
         var display = message
+        display.removeValue(forKey: "volume")
         display["groups"] = groups.map { group -> [String: Any] in
             var entry = group
             if var keep = group["keep"] as? [String: Any] {
@@ -179,6 +278,15 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
             }
             return entry
         }
+        display["id"] = snapshot?["id"]
+        display["savedAt"] = snapshot?["savedAt"]
+        display["restored"] = restored
+        display["saved"] = snapshot?["saved"]
+        display["extensions"] = snapshot?["extensions"]
+        display["recursive"] = snapshot?["recursive"]
+        display["pending"] = edits["pending"]
+        display["cleanup"] = edits["cleanup"]
+        display["outcome"] = edits["outcome"]
         send(display)
     }
 
@@ -188,7 +296,8 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
               FileManager.default.isExecutableFile(atPath: executable),
               let script = Bundle.main.url(forResource: "scanner", withExtension: "py"),
               let payload = try? JSONSerialization.data(withJSONObject: request) else {
-            send(["type": "error", "message": "找不到 Python 或掃描程式。請重新執行 build.sh。"])
+            send(["type": action == "trash" ? "selectionError" : "error",
+                  "message": "找不到 Python 或掃描程式。請重新執行 build.sh。"])
             return
         }
 
@@ -204,8 +313,18 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
         do {
             try process.run()
         } catch {
-            send(["type": "error", "message": error.localizedDescription])
+            send(["type": action == "trash" ? "selectionError" : "error", "message": error.localizedDescription])
             return
+        }
+        if action == "trash" {
+            // The worker is waiting for stdin. Record the attempt before sending files.
+            edits["cleanup"] = "running"
+            if snapshot?["saved"] as? Bool == true && !saveEdits() {
+                edits.removeValue(forKey: "cleanup")
+                process.terminate()
+                send(["type": "selectionError", "message": "無法儲存清理狀態，請稍後再試。"])
+                return
+            }
         }
         task = process
         trashing = action == "trash"
@@ -218,9 +337,8 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
                     self.task = nil
                     self.trashing = false
                     if let finalMessage {
-                        self.receive(finalMessage, action: action)
+                        self.receive(finalMessage, request: request, action: action)
                     } else {
-                        if action == "trash" { self.cleaned = true }
                         self.send(["type": "error", "message": "處理中斷，請重新掃描確認目前檔案狀態。"])
                     }
                 }

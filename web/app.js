@@ -11,6 +11,8 @@ let cleanupFinished = false;
 let removed = new Set();
 let pending = new Set();
 let pendingBytes = 0;
+let scanId = null;
+let sessionCaption = "";
 
 function post(action, values = {}) {
   const bridge = window.webkit?.messageHandlers?.duplicateFinder;
@@ -63,6 +65,8 @@ function showError(message) {
 }
 
 function resetResults() {
+  scanId = null;
+  byId("session-status").hidden = true;
   groups = [];
   rendered = 0;
   cleanupFinished = false;
@@ -98,10 +102,11 @@ function groupCard(group) {
   const location = element("div");
   const folders = element("span", "", "path");
   location.append(element("strong", "保留資料夾"), folders);
+  const firstRetained = () => group.files.find((file) => group.retained.has(file));
   const reveal = element("button", "在 Finder 顯示", "secondary");
   reveal.type = "button";
   reveal.addEventListener("click", () => {
-    const first = group.retained.values().next().value;
+    const first = firstRetained();
     post("reveal", { path: first.path });
   });
   keep.append(location, reveal);
@@ -112,7 +117,7 @@ function groupCard(group) {
   choices.append(summary);
 
   function refresh() {
-    const first = group.retained.values().next().value;
+    const first = firstRetained();
     const additional = group.retained.size - 1;
     title.textContent = first.name;
     folders.textContent = first.folder + (additional ? "（另保留 " + number.format(additional) + " 份）" : "");
@@ -155,6 +160,7 @@ function groupCard(group) {
       }
       refresh();
       showSelection();
+      if (scanId) post("selection", { id: scanId, pending: [...pending] });
     });
     label.append(input, element("span", "保留"));
     row.append(label);
@@ -191,13 +197,40 @@ function appendGroups() {
   byId("more").hidden = rendered >= groups.length;
 }
 
+function savedStatus(ok) {
+  const status = byId("session-status");
+  status.hidden = false;
+  status.textContent = ok ? sessionCaption : "無法儲存目前狀態，重開後可能會回到上次儲存的內容。";
+  status.classList.toggle("session-warning", !ok);
+}
+
 function showResults(message) {
   resetResults();
+  scanId = message.id;
+  if (message.restored) {
+    folder = message.root;
+    byId("folder-path").textContent = folder;
+    byId("extensions").value = message.extensions ?? "";
+    byId("recursive").checked = message.recursive ?? true;
+  }
   setBusy(false);
+  const date = new Intl.DateTimeFormat("zh-TW", { dateStyle: "medium", timeStyle: "short" });
+  sessionCaption = (message.restored ? "已載入上次掃描" : "掃描與勾選已儲存")
+    + " · " + date.format(new Date(message.savedAt * 1000));
+  savedStatus(message.saved);
+  const savedPending = Array.isArray(message.pending) ? new Set(message.pending) : null;
   groups = message.groups.map(({ keep, copies, size }) => {
-    for (const copy of copies) pending.add(copy.path);
-    pendingBytes += size * copies.length;
-    return { files: [keep, ...copies], retained: new Set([keep]), size };
+    const files = [keep, ...copies];
+    const retained = new Set();
+    for (const file of files) {
+      if (savedPending ? savedPending.has(file.path) : file !== keep) {
+        pending.add(file.path);
+        pendingBytes += size;
+      } else {
+        retained.add(file);
+      }
+    }
+    return { files, retained, size };
   });
   showSelection();
   byId("metrics").hidden = false;
@@ -212,7 +245,39 @@ function showResults(message) {
   }
   byId("status").hidden = true;
   byId("trash").hidden = false;
+  if (message.cleanup === "finished" && message.outcome) {
+    showCleanup(message.outcome);
+  } else {
+    appendGroups();
+    if (message.cleanup === "running") {
+      byId("trash").hidden = true;
+      byId("groups").disabled = true;
+      state("上次清理中斷", "重新掃描以確認哪些檔案仍在原位。");
+    }
+  }
+}
+
+function showCleanup(message) {
+  setBusy(false);
+  byId("trash").hidden = true;
+  cleanupFinished = true;
+  removed = new Set(message.moved);
+  let movedBytes = 0;
+  for (const group of groups) {
+    for (const file of group.files) {
+      if (removed.has(file.path)) movedBytes += group.size;
+    }
+  }
+  byId("size-label").textContent = "已移動大小";
+  byId("copy-size").textContent = bytes(movedBytes);
+  byId("groups").replaceChildren();
+  rendered = 0;
   appendGroups();
+  state("副本整理完成", "已將 " + number.format(removed.size) + " 份副本移到垃圾桶。");
+  if (message.failed.length) {
+    showIssues("有 " + number.format(message.failed.length) + " 份副本未移動",
+      message.failed.map(({ path, reason }) => path + " · " + reason));
+  }
 }
 
 window.receive = (message) => {
@@ -258,26 +323,19 @@ window.receive = (message) => {
       showResults(message);
       break;
     case "trashed":
+      showCleanup(message);
+      break;
+    case "saved":
+      savedStatus(message.ok);
+      break;
+    case "cleanupBlocked":
       setBusy(false);
-      byId("trash").hidden = true;
-      cleanupFinished = true;
-      removed = new Set(message.moved);
-      let movedBytes = 0;
-      for (const group of groups) {
-        for (const file of group.files) {
-          if (removed.has(file.path)) movedBytes += group.size;
-        }
-      }
-      byId("size-label").textContent = "已移動大小";
-      byId("copy-size").textContent = bytes(movedBytes);
-      byId("groups").replaceChildren();
-      rendered = 0;
-      appendGroups();
-      state("副本整理完成", "已將 " + number.format(removed.size) + " 份副本移到垃圾桶。");
-      if (message.failed.length) {
+      byId("status").hidden = true;
+      if (message.failed?.length) {
         showIssues("有 " + number.format(message.failed.length) + " 份副本未移動",
           message.failed.map(({ path, reason }) => path + " · " + reason));
       }
+      showError(message.message);
       break;
     case "selectionError":
       showError(message.message);
@@ -302,3 +360,5 @@ byId("trash").addEventListener("click", () => {
   if (!busy && !cleanupFinished && pending.size) post("trash", { paths: [...pending] });
 });
 byId("more").addEventListener("click", appendGroups);
+
+if (window.webkit?.messageHandlers?.duplicateFinder) post("ready");
