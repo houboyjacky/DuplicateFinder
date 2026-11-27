@@ -11,7 +11,15 @@ esac
 ./build.sh --bundle-python
 app="dist/Duplicate Finder.app"
 archive="$PWD/dist/DuplicateFinder-macOS-$arch.zip"
-test "$(lipo -archs "$app/Contents/MacOS/DuplicateFinder")" = "$(uname -m)"
+minimum="$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")"
+for binary in "$app/Contents/MacOS/DuplicateFinder" "$app/Contents/Resources/libNativeTrash.dylib"; do
+    test "$(lipo -archs "$binary")" = "$(uname -m)"
+    target="$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" { print $2 }')"
+    if [[ "$target" != "$minimum" ]]; then
+        printf 'Unexpected macOS deployment target for %s: %s (expected %s)\n' "$binary" "$target" "$minimum" >&2
+        exit 1
+    fi
+done
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 
 scratch="$(mktemp -d)"
