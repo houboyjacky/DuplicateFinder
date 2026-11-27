@@ -68,5 +68,18 @@ class ScanAndSessionTests(unittest.TestCase):
             self.assertEqual(store.load()[1], {})
 
 
+    @unittest.skipUnless(os.name == "nt", "Windows Recycle Bin")
+    def test_windows_recycle_bin_on_temporary_file(self):
+        from windows.platform_api import recycle, volume_uuid
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.assertTrue(volume_uuid(str(root)))
+            copy = root / "測試資源回收筒.txt"
+            copy.write_text("Temporary workflow test fixture", encoding="utf-8")
+            recycle(str(copy))
+            self.assertFalse(copy.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

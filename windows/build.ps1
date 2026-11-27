@@ -7,7 +7,8 @@ $PSNativeCommandUseErrorActionPreference = $true
 Push-Location (Join-Path $PSScriptRoot "..")
 try {
     $env:DUPLICATE_FINDER_VERSION = (Get-Content VERSION -Raw).Trim()
-    $staging = "build/windows"
+    $root = (Get-Location).Path
+    $staging = Join-Path $root "build/windows"
     New-Item -ItemType Directory -Force $staging, "dist/windows" | Out-Null
     @'
 import os
@@ -42,14 +43,14 @@ VSVersionInfo(
     if ($LASTEXITCODE -ne 0) { throw "Could not prepare Windows resources." }
 
     & $Python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx `
-        --name "DuplicateFinder-Windows-x64" --paths "." `
+        --name "DuplicateFinder-Windows-x64" --paths $root `
         --icon "$staging/app.ico" --version-file "$staging/version.txt" `
-        --add-data "web:web" --add-data "$staging/app.ico:assets" `
-        --add-data "$staging/logo.png:assets" --add-data "LICENSE:." `
+        --add-data "$root/web:web" --add-data "$staging/app.ico:assets" `
+        --add-data "$staging/logo.png:assets" --add-data "$root/LICENSE:." `
         --collect-all webview --collect-all pythonnet --collect-all clr_loader `
         --hidden-import win32com.shell.shell --hidden-import win32com.server.util `
         --workpath "$staging/pyinstaller" --specpath $staging --distpath "dist/windows" `
-        windows/app.py
+        "$root/windows/app.py"
     if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed." }
 
     $exe = Get-Item "dist/windows/DuplicateFinder-Windows-x64.exe"

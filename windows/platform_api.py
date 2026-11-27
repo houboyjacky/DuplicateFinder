@@ -3,7 +3,6 @@
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
-import subprocess
 import winreg
 
 
@@ -42,7 +41,17 @@ def volume_uuid(path):
 def reveal(path):
     if not Path(path).is_file():
         raise OSError("找不到檔案。請先接回原磁碟。")
-    subprocess.Popen(["explorer.exe", "/select,", path])
+    import pythoncom
+    from win32com.shell import shell
+
+    pythoncom.CoInitialize()
+    try:
+        pidl, _ = shell.SHParseDisplayName(path, 0)
+        shell.SHOpenFolderAndSelectItems(pidl, [])
+    except pythoncom.com_error as error:
+        raise OSError("無法在檔案總管中定位檔案。") from error
+    finally:
+        pythoncom.CoUninitialize()
 
 
 def recycle(path):
