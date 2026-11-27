@@ -5,7 +5,7 @@
 ## 下載與啟動
 
 - **Windows 10／11 x64**：從 [GitHub Releases](https://github.com/houboyjacky/DuplicateFinder/releases/latest) 下載 `DuplicateFinder-Windows-x64.exe` 並開啟。執行檔內含 Python，電腦需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。每版附有 `SHA256SUMS.txt`，可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核對。此版本使用未簽章的執行檔。
-- **macOS 12 或更新版本**：目前從原始碼在自己的 Mac 建置。執行 `./build.sh`，再從 Finder 開啟 `dist/Duplicate Finder.app`。需要 Python 3.9 以上與 Xcode 或 Command Line Tools。
+- **macOS 12 或更新版本**：從 [GitHub Releases](https://github.com/houboyjacky/DuplicateFinder/releases/latest) 下載對應 ZIP。Apple Silicon 選 `DuplicateFinder-macOS-arm64.zip`，Intel 選 `DuplicateFinder-macOS-x64.zip`。解壓後可把 `Duplicate Finder.app` 移到「應用程式」。App 內附 Python。發佈版使用本機簽章（ad hoc），未經 Apple 公證，初次開啟可能出現 [macOS 安全提示](https://support.apple.com/102445)。
 
 ## 掃描及清理
 
@@ -34,10 +34,10 @@ python -m venv .venv
 .\windows\build.ps1 -Python .\.venv\Scripts\python.exe
 ```
 
-Windows 輸出位於 `dist/windows/`。可執行 `python -m unittest discover -s tests -v` 驗證掃描和工作階段。macOS 建置可透過 `PYTHON_BIN` 指定本機 Python。
+Windows 輸出位於 `dist/windows/`。可執行 `python -m unittest discover -s tests -v` 驗證掃描和工作階段。macOS 本機開發需要 Python 3.9 以上與 Xcode 或 Command Line Tools。執行 `./build.sh` 會使用本機 Python 建置，並可透過 `PYTHON_BIN` 指定直譯器。執行 `./native/package-release.sh` 會打包目前架構的獨立版 ZIP，並在不同路徑解壓後驗證。
 
-GitHub Actions 在 pull request 和 `main` 更新時執行測試、建置 Windows 執行檔並檢查 macOS 相容性。發佈時更新 `VERSION`，將對應的 `v<major>.<minor>.<patch>` tag 推到 GitHub。兩個平台檢查通過後，工作流程會自動發佈 Windows 執行檔與 SHA-256 校驗檔。
+GitHub Actions 在 pull request 和 `main` 更新時執行測試，並打包 Windows x64、macOS Apple Silicon 和 macOS Intel。發佈時更新 `VERSION`，將對應的 `v<major>.<minor>.<patch>` tag 推到 GitHub。三項建置都通過後，工作流程會在同一版本頁發佈執行檔、ZIP 和 SHA-256 校驗檔。
 
 ## 授權
 
-本專案採 [MIT License](LICENSE)。隨 Windows 執行檔使用的第三方元件適用各自的授權。發佈附件附有 `THIRD-PARTY-NOTICES.txt`。
+本專案採 [MIT License](LICENSE)。第三方元件適用各自的授權。Windows 發佈附件附有 `THIRD-PARTY-NOTICES.txt`。macOS App 使用 [Python Build Standalone](https://github.com/astral-sh/python-build-standalone)，隨附其 Python 授權。

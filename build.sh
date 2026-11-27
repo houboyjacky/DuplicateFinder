@@ -3,6 +3,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 version="$(cat VERSION)"
+if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != "--bundle-python" ) ]]; then
+    printf 'Usage: %s [--bundle-python]\n' "$0" >&2
+    exit 2
+fi
 python_bin="${PYTHON_BIN:-$(command -v python3)}"
 "$python_bin" -c 'import sys; assert sys.version_info >= (3, 9), "Python 3.9+ is required"'
 python_bin="$("$python_bin" -c 'import sys; print(sys.executable)')"
@@ -14,7 +18,12 @@ contents="$stage/$name/Contents"
 resources="$contents/Resources"
 mkdir -p "$resources/web" "$contents/MacOS" "$stage/AppIcon.iconset"
 
-cp scanner.py "$resources/"
+if [[ ${1:-} == --bundle-python ]]; then
+    native/bundle-python.sh "$resources"
+    bundled_python="python/bin/python3"
+fi
+
+cp scanner.py LICENSE "$resources/"
 cp web/* "$resources/web/"
 sips -Z 128 assets/logo.png --out "$resources/web/logo.png" >/dev/null
 
@@ -25,7 +34,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$stage/AppIcon.iconset" -o "$resources/AppIcon.icns"
 
-"$python_bin" - "$contents/Info.plist" "$python_bin" "$version" <<'PY'
+"$python_bin" - "$contents/Info.plist" "${bundled_python:-$python_bin}" "$version" <<'PY'
 import plistlib, sys
 
 with open(sys.argv[1], "wb") as out:

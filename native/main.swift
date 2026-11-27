@@ -290,22 +290,31 @@ final class DuplicateFinder: NSObject, NSApplicationDelegate, NSWindowDelegate,
         send(display)
     }
 
+    private var pythonExecutable: URL? {
+        let bundle = Bundle.main
+        guard let path = bundle.object(forInfoDictionaryKey: "PythonExecutable") as? String else { return nil }
+        if path.hasPrefix("/") {
+            return URL(fileURLWithPath: path)
+        }
+        return bundle.resourceURL?.appendingPathComponent(path)
+    }
+
     private func run(_ request: [String: Any]) {
         let action = request["action"] as? String ?? "scan"
-        guard let executable = Bundle.main.object(forInfoDictionaryKey: "PythonExecutable") as? String,
-              FileManager.default.isExecutableFile(atPath: executable),
+        guard let executable = pythonExecutable,
+              FileManager.default.isExecutableFile(atPath: executable.path),
               let script = Bundle.main.url(forResource: "scanner", withExtension: "py"),
               let payload = try? JSONSerialization.data(withJSONObject: request) else {
             send(["type": action == "trash" ? "selectionError" : "error",
-                  "message": "找不到 Python 或掃描程式。請重新執行 build.sh。"])
+                  "message": "找不到 Python 或掃描程式。請重新下載 App 或重新建置。"])
             return
         }
 
         let process = Process()
         let input = Pipe()
         let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-I", script.path]
+        process.executableURL = executable
+        process.arguments = ["-I", "-B", script.path]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
