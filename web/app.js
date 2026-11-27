@@ -3,6 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("zh-TW");
 const pageSize = 36;
+const reviewPageSize = 9;
 const windowsToken = window.duplicateFinderWindowsToken;
 const trashLabel = windowsToken ? "移到資源回收筒" : "移到垃圾桶";
 let windowsBridge = Promise.resolve();
@@ -16,6 +17,8 @@ let pending = new Set();
 let pendingBytes = 0;
 let scanId = null;
 let sessionCaption = "";
+let reviewIndex = 0;
+let reviewPage = 0;
 
 function post(action, values = {}) {
   const message = { action, ...values };
@@ -52,8 +55,11 @@ function bytes(size) {
 
 function setBusy(value) {
   busy = value;
-  for (const id of ["choose", "extensions", "recursive", "groups"]) byId(id).disabled = busy;
-  byId("scan").disabled = busy || !folder;
+  const locked = busy || reviewing();
+  for (const id of ["choose", "extensions", "recursive"]) byId(id).disabled = locked;
+  byId("groups").disabled = busy;
+  byId("scan").disabled = locked || !folder;
+  byId("review-entry").disabled = busy;
   byId("trash").disabled = busy || !pending.size;
 }
 
@@ -73,6 +79,9 @@ function showError(message) {
 }
 
 function resetResults() {
+  if (reviewing()) exitReview(false);
+  reviewIndex = 0;
+  reviewPage = 0;
   scanId = null;
   byId("session-status").hidden = true;
   groups = [];
@@ -82,7 +91,7 @@ function resetResults() {
   pending = new Set();
   pendingBytes = 0;
   byId("groups").replaceChildren();
-  for (const id of ["metrics", "trash", "more", "issues", "error"]) byId(id).hidden = true;
+  for (const id of ["metrics", "review-entry", "trash", "more", "issues", "error"]) byId(id).hidden = true;
 }
 
 function showIssues(title, messages) {
@@ -99,6 +108,20 @@ function showSelection() {
   byId("trash").disabled = busy || !pending.size;
   byId("size-label").textContent = "待移動大小";
   byId("copy-size").textContent = bytes(pendingBytes);
+}
+
+function selectRetention(group, file) {
+  const oldSize = group.retained.size;
+  if (file ? oldSize === 1 && group.retained.has(file) : oldSize === group.files.length) return;
+  group.retained = new Set(file ? [file] : group.files);
+  for (const item of group.files) {
+    if (group.retained.has(item)) pending.delete(item.path);
+    else pending.add(item.path);
+  }
+  pendingBytes += (oldSize - group.retained.size) * group.size;
+  group.refresh?.();
+  showSelection();
+  if (scanId) post("selection", { id: scanId, pending: [...pending] });
 }
 
 function groupCard(group) {
@@ -125,27 +148,13 @@ function groupCard(group) {
   const hint = element("p", "", "selection-hint");
   choices.append(summary);
 
-  function select(file) {
-    const oldSize = group.retained.size;
-    group.retained = new Set(file ? [file] : group.files);
-    for (const item of group.files) {
-      if (group.retained.has(item)) pending.delete(item.path);
-      else pending.add(item.path);
-    }
-    pendingBytes += (oldSize - group.retained.size) * group.size;
-    for (const note of choices.querySelectorAll(".prior-keep")) note.hidden = true;
-    refresh();
-    showSelection();
-    if (scanId) post("selection", { id: scanId, pending: [...pending] });
-  }
-
   function radio(file, text, className) {
     const label = element("label", "", className);
     const input = element("input");
     input.type = "radio";
     input.name = "retain-" + group.index;
     input.setAttribute("aria-label", file ? "保留 " + file.path : text);
-    input.addEventListener("change", () => { if (input.checked) select(file); });
+    input.addEventListener("change", () => { if (input.checked) selectRetention(group, file); });
     inputs.set(file, input);
     label.append(input, element("span", text));
     return label;
@@ -164,6 +173,9 @@ function groupCard(group) {
     hint.textContent = inherited
       ? "沿用上次保留 " + number.format(group.retained.size) + " 份的選擇。改選後會只保留一份。"
       : "每組選一份保留，或略過整組。";
+    for (const note of choices.querySelectorAll(".prior-keep")) {
+      note.hidden = !inherited;
+    }
     for (const [file, input] of inputs) {
       input.checked = file ? group.retained.size === 1 && group.retained.has(file) : skipped;
     }
@@ -181,11 +193,8 @@ function groupCard(group) {
     }
 
     row.append(radio(file, "保留", "checkbox file-option"));
-    if (group.retained.size > 1 && group.retained.size < group.files.length) {
-      const previous = element("small", "上次選擇保留");
-      previous.hidden = !group.retained.has(file);
-      name.append(previous);
-      previous.className = "prior-keep";
+    if (group.retained.size > 1 && group.retained.size < group.files.length && group.retained.has(file)) {
+      name.append(element("small", "上次選擇保留", "prior-keep"));
     }
     return row;
   }
@@ -209,6 +218,7 @@ function groupCard(group) {
     appendFiles();
   });
   card.append(head, keep, choices);
+  group.refresh = refresh;
   refresh();
   return card;
 }
@@ -220,11 +230,117 @@ function appendGroups() {
   byId("more").hidden = rendered >= groups.length;
 }
 
+function reviewing() {
+  return !byId("review").hidden;
+}
+
+function exitReview(focusEntry = true) {
+  byId("review").hidden = true;
+  byId("result-list").hidden = false;
+  byId("result-actions").hidden = false;
+  setBusy(busy);
+  if (focusEntry) byId("review-entry").focus();
+}
+
+function enterReview() {
+  if (busy || !groups.length || byId("review-entry").hidden) return;
+  byId("result-list").hidden = true;
+  byId("result-actions").hidden = true;
+  byId("review").hidden = false;
+  setBusy(busy);
+  renderReview();
+}
+
+function moveReview(index) {
+  if (index < 0 || index >= groups.length) return;
+  reviewIndex = index;
+  reviewPage = 0;
+  renderReview();
+}
+
+function chooseReview(file) {
+  selectRetention(groups[reviewIndex], file);
+  if (reviewIndex + 1 < groups.length) {
+    moveReview(reviewIndex + 1);
+  } else {
+    reviewIndex = 0;
+    reviewPage = 0;
+    exitReview();
+  }
+}
+
+function reviewPageFiles() {
+  const start = reviewPage * reviewPageSize;
+  return groups[reviewIndex].files.slice(start, start + reviewPageSize);
+}
+
+function pageReview(offset) {
+  const target = reviewPage + offset;
+  if (target < 0 || target * reviewPageSize >= groups[reviewIndex].files.length) return;
+  reviewPage = target;
+  renderReview();
+}
+
+function renderReview() {
+  const group = groups[reviewIndex];
+  const title = byId("review-title");
+  title.textContent = "選擇模式 · 第 " + number.format(reviewIndex + 1) + "／" + number.format(groups.length) + " 組";
+  byId("review-file-count").textContent = number.format(group.files.length) + " 份檔案 · " + bytes(group.size) + "／份";
+  const keepAll = group.retained.size === group.files.length;
+  byId("review-keep-all").setAttribute("aria-pressed", String(keepAll));
+  byId("review-files").replaceChildren(...reviewPageFiles().map((file, index) => {
+    const row = element("li");
+    const button = element("button", "", "review-file");
+    button.type = "button";
+    const key = String(index + 1);
+    button.setAttribute("aria-keyshortcuts", key);
+    const current = !keepAll && group.retained.has(file);
+    if (current) button.classList.add("review-current");
+    const info = element("span", "", "review-file-info");
+    info.append(element("strong", file.name), element("span", file.folder, "path"));
+    button.append(element("kbd", key), info);
+    if (current) button.append(element("span", "目前保留", "review-kept-label"));
+    button.addEventListener("click", () => chooseReview(file));
+    row.append(button);
+    return row;
+  }));
+  const pages = Math.ceil(group.files.length / reviewPageSize);
+  byId("review-pages").hidden = pages === 1;
+  byId("review-page-label").textContent = "檔案第 " + number.format(reviewPage + 1) + "／" + number.format(pages) + " 頁";
+  byId("review-page-prev").disabled = reviewPage === 0;
+  byId("review-page-next").disabled = reviewPage + 1 === pages;
+  byId("review-prev").disabled = reviewIndex === 0;
+  byId("review-next").disabled = reviewIndex + 1 === groups.length;
+  title.focus();
+}
+
+function handleReviewKey(event) {
+  if (!reviewing() || event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  const { key } = event;
+  if (/^[0-9]$/.test(key)) {
+    event.preventDefault();
+    if (event.repeat) return;
+    const file = reviewPageFiles()[Number(key) - 1];
+    if (key === "0" || file) chooseReview(file ?? null);
+    return;
+  }
+  switch (key) {
+    case "Escape": event.preventDefault(); exitReview(); break;
+    case "ArrowLeft": event.preventDefault(); moveReview(reviewIndex - 1); break;
+    case "ArrowRight": event.preventDefault(); moveReview(reviewIndex + 1); break;
+    case "PageUp": event.preventDefault(); pageReview(-1); break;
+    case "PageDown": event.preventDefault(); pageReview(1); break;
+  }
+}
+
 function savedStatus(ok) {
   const status = byId("session-status");
   status.hidden = false;
   status.textContent = ok ? sessionCaption : "無法儲存目前狀態，重開後可能會回到上次儲存的內容。";
   status.classList.toggle("session-warning", !ok);
+  const warning = byId("review-save-warning");
+  warning.hidden = ok;
+  if (!ok) warning.textContent = status.textContent;
 }
 
 function showResults(message) {
@@ -272,6 +388,7 @@ function showResults(message) {
     showCleanup(message.outcome);
   } else {
     appendGroups();
+    byId("review-entry").hidden = message.cleanup === "running";
     if (message.cleanup === "running") {
       byId("trash").hidden = true;
       byId("groups").disabled = true;
@@ -282,6 +399,7 @@ function showResults(message) {
 
 function showCleanup(message) {
   setBusy(false);
+  byId("review-entry").hidden = true;
   byId("trash").hidden = true;
   cleanupFinished = true;
   removed = new Set(message.moved);
@@ -313,6 +431,7 @@ window.receive = (message) => {
       state("準備掃描", "按下「開始掃描」檢查指定資料夾。");
       break;
     case "started":
+      if (reviewing()) exitReview(false);
       setBusy(true);
       byId("error").hidden = true;
       if (message.action === "scan") {
@@ -365,7 +484,11 @@ window.receive = (message) => {
       break;
     case "error":
       setBusy(false);
-      if (groups.length) byId("trash").hidden = true;
+      if (groups.length) {
+        byId("trash").hidden = true;
+        byId("review-entry").hidden = true;
+        byId("groups").disabled = true;
+      }
       state("處理未完成", "請檢查下方訊息後重新掃描。");
       showError(message.message);
       break;
@@ -383,6 +506,14 @@ byId("trash").addEventListener("click", () => {
   if (!busy && !cleanupFinished && pending.size) post("trash", { paths: [...pending] });
 });
 byId("more").addEventListener("click", appendGroups);
+byId("review-entry").addEventListener("click", enterReview);
+byId("review-exit").addEventListener("click", () => exitReview());
+byId("review-keep-all").addEventListener("click", () => chooseReview(null));
+byId("review-prev").addEventListener("click", () => moveReview(reviewIndex - 1));
+byId("review-next").addEventListener("click", () => moveReview(reviewIndex + 1));
+byId("review-page-prev").addEventListener("click", () => pageReview(-1));
+byId("review-page-next").addEventListener("click", () => pageReview(1));
+document.addEventListener("keydown", handleReviewKey);
 
 if (windowsToken) {
   // Keep the embedded view on the bundled interface when a file or link is dropped.

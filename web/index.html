@@ -45,27 +45,54 @@
           <h2 id="results-title">掃描結果</h2>
           <p id="subtitle">檢視內容相同的檔案與保留位置。</p>
         </div>
-        <button id="trash" type="button" class="danger" hidden>將副本移到垃圾桶</button>
+        <div id="result-actions" class="result-actions">
+          <button id="review-entry" type="button" class="primary" hidden>進入選擇模式</button>
+          <button id="trash" type="button" class="danger" hidden>將副本移到垃圾桶</button>
+        </div>
       </div>
-      <p id="session-status" class="session-status" role="status" hidden></p>
-      <dl id="metrics" class="metrics" hidden>
-        <div><dt>已掃描檔案</dt><dd id="scanned">0</dd></div>
-        <div><dt>重複群組</dt><dd id="group-count">0</dd></div>
-        <div><dt id="size-label">待移動大小</dt><dd id="copy-size">0 B</dd></div>
-      </dl>
-      <section id="status" class="state">
-        <div class="empty-mark" aria-hidden="true"><i></i><i></i></div>
-        <h3 id="status-title" aria-live="polite">等待掃描</h3>
-        <p id="status-body">選擇要檢查的資料夾後，按下「開始掃描」。</p>
-        <progress id="progress" aria-labelledby="status-title" aria-describedby="status-body" hidden></progress>
+      <section id="review" class="review" aria-labelledby="review-title" hidden>
+        <header class="review-head">
+          <div>
+            <h3 id="review-title" tabindex="-1"></h3>
+            <p id="review-file-count"></p>
+          </div>
+          <button id="review-exit" class="secondary" type="button">回掃描結果</button>
+        </header>
+        <p class="review-keys"><strong>請先切換到英文輸入模式。</strong> 按 <kbd>1</kbd>–<kbd>9</kbd> 選擇保留檔案，按 <kbd>0</kbd> 保留整組，按 <kbd>Esc</kbd> 返回。</p>
+        <p id="review-save-warning" class="error" role="alert" hidden></p>
+        <ol id="review-files" class="review-files" aria-label="可保留的檔案"></ol>
+        <div id="review-pages" class="review-controls" hidden>
+          <button id="review-page-prev" class="secondary" type="button">上一頁檔案</button>
+          <span id="review-page-label" aria-live="polite"></span>
+          <button id="review-page-next" class="secondary" type="button">下一頁檔案</button>
+        </div>
+        <footer class="review-controls review-footer">
+          <button id="review-prev" class="secondary" type="button">← 上一組</button>
+          <button id="review-keep-all" class="secondary" type="button"><kbd>0</kbd> 保留整組</button>
+          <button id="review-next" class="secondary" type="button">下一組 →</button>
+        </footer>
       </section>
-      <p id="error" class="error" role="alert" hidden></p>
-      <details id="issues" class="issues" hidden>
-        <summary id="issues-title"></summary>
-        <ul id="issue-list"></ul>
-      </details>
-      <fieldset id="groups" class="groups" aria-label="重複群組"></fieldset>
-      <button type="button" id="more" class="secondary more" hidden>顯示更多群組</button>
+      <div id="result-list">
+        <p id="session-status" class="session-status" role="status" hidden></p>
+        <dl id="metrics" class="metrics" hidden>
+          <div><dt>已掃描檔案</dt><dd id="scanned">0</dd></div>
+          <div><dt>重複群組</dt><dd id="group-count">0</dd></div>
+          <div><dt id="size-label">待移動大小</dt><dd id="copy-size">0 B</dd></div>
+        </dl>
+        <section id="status" class="state">
+          <div class="empty-mark" aria-hidden="true"><i></i><i></i></div>
+          <h3 id="status-title" aria-live="polite">等待掃描</h3>
+          <p id="status-body">選擇要檢查的資料夾後，按下「開始掃描」。</p>
+          <progress id="progress" aria-labelledby="status-title" aria-describedby="status-body" hidden></progress>
+        </section>
+        <p id="error" class="error" role="alert" hidden></p>
+        <details id="issues" class="issues" hidden>
+          <summary id="issues-title"></summary>
+          <ul id="issue-list"></ul>
+        </details>
+        <fieldset id="groups" class="groups" aria-label="重複群組"></fieldset>
+        <button type="button" id="more" class="secondary more" hidden>顯示更多群組</button>
+      </div>
     </main>
   </div>
 </body>

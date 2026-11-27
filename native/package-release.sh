@@ -2,6 +2,11 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != "--notarize" ) ]]; then
+    printf 'Usage: %s [--notarize]\n' "$0" >&2
+    exit 2
+fi
+notarize=${1:-}
 case "$(uname -m)" in
     arm64) arch=arm64 ;;
     x86_64) arch=x64 ;;
@@ -20,6 +25,9 @@ for binary in "$app/Contents/MacOS/DuplicateFinder" "$app/Contents/Resources/lib
         exit 1
     fi
 done
+if [[ "$notarize" == --notarize ]]; then
+    ./native/sign-and-notarize.sh "$app"
+fi
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 
 scratch="$(mktemp -d)"
@@ -30,5 +38,9 @@ ditto -x -k "$archive" "$relocation"
 relocated="$relocation/Duplicate Finder.app"
 codesign --verify --strict --deep "$relocated"
 python3 -B tests/check_macos_package.py "$relocated"
+if [[ "$notarize" == --notarize ]]; then
+    xcrun stapler validate "$relocated"
+    spctl --assess --type execute --verbose=2 "$relocated"
+fi
 codesign --verify --strict --deep "$relocated"
 printf '%s\n' "$archive"
