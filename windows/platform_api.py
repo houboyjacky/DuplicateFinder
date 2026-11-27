@@ -73,9 +73,9 @@ def recycle(path):
         )
         # Cancel permanent-delete fallbacks regardless of the drive's Recycle Bin settings.
         import winerror
-        from win32com.server.util import wrap
+        from win32com.server.policy import DesignatedWrapPolicy
 
-        class RecycleOnly:
+        class RecycleOnly(DesignatedWrapPolicy):
             _com_interfaces_ = [shell.IID_IFileOperationProgressSink]
             _public_methods_ = [
                 "StartOperations", "FinishOperations", "PreRenameItem", "PostRenameItem",
@@ -84,13 +84,15 @@ def recycle(path):
                 "PauseTimer", "ResumeTimer",
             ]
 
+            def __init__(self):
+                self._wrap_(self)
+                self.recycled = False
+
             def PreDeleteItem(self, flags, item):
                 # TSF_DELETE_RECYCLE_IF_POSSIBLE indicates the Shell's recycling path.
                 if not flags & DELETE_RECYCLE_IF_POSSIBLE:
                     from win32com.server.exception import COMException
                     raise COMException(scode=winerror.E_ABORT)
-
-            recycled = False
 
             def PostDeleteItem(self, flags, item, status, recycled_item):
                 self.recycled = status >= 0 and recycled_item is not None
@@ -102,7 +104,7 @@ def recycle(path):
 
         sink = RecycleOnly()
         operation.DeleteItem(shell.SHCreateItemFromParsingName(path, None, shell.IID_IShellItem),
-                             wrap(sink, shell.IID_IFileOperationProgressSink))
+                             pythoncom.WrapObject(sink, shell.IID_IFileOperationProgressSink))
         operation.PerformOperations()
         if operation.GetAnyOperationsAborted() or not sink.recycled or Path(path).exists():
             raise OSError("Windows 未將檔案移到資源回收筒。")

@@ -40,4 +40,4 @@ GitHub Actions 在 pull request 和 `main` 更新時執行測試、建置 Window
 
 ## 授權
 
-本專案採 [MIT License](LICENSE)。隨 Windows 執行檔使用的第三方元件適用各自的授權。
+本專案採 [MIT License](LICENSE)。隨 Windows 執行檔使用的第三方元件適用各自的授權。發佈附件附有 `THIRD-PARTY-NOTICES.txt`。

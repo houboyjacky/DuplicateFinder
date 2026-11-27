@@ -48,6 +48,7 @@ jobs:
           path: |
             dist/windows/DuplicateFinder-Windows-x64.exe
             dist/windows/SHA256SUMS.txt
+            dist/windows/THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
 
   macos:
@@ -91,4 +92,4 @@ jobs:
           (cd release && sha256sum -c SHA256SUMS.txt)
           gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
             --title "Duplicate Finder $RELEASE_TAG" \
-            release/DuplicateFinder-Windows-x64.exe release/SHA256SUMS.txt LICENSE
+            release/DuplicateFinder-Windows-x64.exe release/SHA256SUMS.txt release/THIRD-PARTY-NOTICES.txt LICENSE
